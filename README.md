@@ -30,7 +30,15 @@ The extension never imports keys from `auth.json` automatically. When no keys ar
 
 ## Interactive key manager
 
-In interactive mode, `/opencode` (or `/opencode config`) opens the key manager overlay. It lists every key with its active, cooldown, or quota-blocked state, and lets you:
+In interactive mode, `/opencode` (or `/opencode config`) opens the key manager overlay. It lists every key with its active, cooldown, or quota-blocked state followed by that key's usage and reset countdown, and the active key is the row whose state reads `active`:
+
+```text
+1. personal    active 5h:70% wk:40% mo:60% 31d
+2. work        ready wk:12% mo:8% 12d
+3. backup      quota-blocked 2m wk:100%! 12d
+```
+
+Opening the menu fetches usage for every configured key and waits at most 2.5 seconds for the answers, so a slow usage endpoint cannot hold the list back. A key without a fresh answer shows its state alone. The menu lets you:
 
 - Activate a key and clear its cooldown and quota block
 - Rename a key or replace its secret
@@ -74,14 +82,15 @@ Usage commands use `https://opencode.ai/zen/go/v1/usage` and stop waiting after 
 
 ## Footer usage
 
-While the selected model uses the `opencode-go` provider, the extension keeps a status line in pi's footer with the active key's name, the weekly and monthly usage windows, and the monthly renewal date:
+While the selected model uses the `opencode-go` provider, the extension keeps a status line in pi's footer with the active key's usage windows and the days until the monthly renewal:
 
 ```text
-personal: wk 40% · mo 55% | ↻ Nov 12
+wk:40% mo:60% 31d
 ```
-The rolling 5-hour window is omitted from the footer.
 
-It refreshes on session start, model changes, turns, key rotations, manual key commands, and every 5 minutes. Under `quota-only` and `full`, a window at 100% or rate-limited blocks the active key until the window's reset and the next request moves to another key; under `off` the footer reports the window without changing keys. The key name — or `env`/`auth` for an unmanaged key — leads the line, and switching to another provider clears it.
+The line carries no key name. `wk:` marks the weekly window and `mo:` the monthly one, each followed by the used percentage, and a `!` after the percentage marks a rate-limited window, as in `wk:100%!`. The rolling 5-hour window appears only when it is the only window the usage endpoint reports. The trailing `31d` counts the whole days until the monthly renewal.
+
+It refreshes on session start, model changes, turns, key rotations, manual key commands, and every 5 minutes. Under `quota-only` and `full`, a window at 100% or rate-limited blocks the active key until the window's reset and the next request moves to another key; under `off` the footer reports the window without changing keys. Switching to another provider clears the line.
 
 Running `/opencode footer off` or setting `footerUsageEnabled` to `false` hides the line and stops the periodic refresh, including its pre-emptive quota blocking. `/opencode usage` still fetches usage on demand.
 

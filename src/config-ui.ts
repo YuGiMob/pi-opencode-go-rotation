@@ -36,6 +36,10 @@ export interface OpencodeConfigResult {
 	usageKeyIndex?: number;
 }
 
+export interface OpencodeConfigOptions {
+	usage?: (keyIndex: number) => string | undefined;
+}
+
 export function parsePositiveInteger(value: string, minimum: number): number | undefined {
 	const parsed = Number(value.trim());
 	return Number.isInteger(parsed) && parsed >= minimum ? parsed : undefined;
@@ -401,7 +405,7 @@ function createKeyManager(tui: TuiModule, options: KeyManagerOptions): Component
 	};
 }
 
-export async function openOpencodeConfig(ctx: Pick<ExtensionCommandContext, "mode" | "ui">): Promise<OpencodeConfigResult> {
+export async function openOpencodeConfig(ctx: Pick<ExtensionCommandContext, "mode" | "ui">, options: OpencodeConfigOptions = {}): Promise<OpencodeConfigResult> {
 	if (ctx.mode !== "tui") {
 		ctx.ui.notify("/opencode config requires interactive mode", "error");
 		return {};
@@ -448,10 +452,11 @@ export async function openOpencodeConfig(ctx: Pick<ExtensionCommandContext, "mod
 					});
 				}
 				current.keys.forEach((entry, index) => {
+					const usage = options.usage?.(index);
 					items.push({
 						id: `key:${index}`,
 						label: `${index + 1}. ${entry.name}`,
-						currentValue: keyStatus(current, index, now),
+						currentValue: `${keyStatus(current, index, now)}${usage ? ` ${usage}` : ""}`,
 						description: "Enter to set active, rename, replace, clear restrictions, check usage, or remove.",
 						submenu: (_value, close) =>
 							createKeyManager(tui, {

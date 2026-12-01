@@ -333,7 +333,7 @@ function createKeyManager(tui, options) {
         handleInput: (data) => active().handleInput?.(data),
     };
 }
-export async function openOpencodeConfig(ctx) {
+export async function openOpencodeConfig(ctx, options = {}) {
     if (ctx.mode !== "tui") {
         ctx.ui.notify("/opencode config requires interactive mode", "error");
         return {};
@@ -381,10 +381,11 @@ export async function openOpencodeConfig(ctx) {
                 });
             }
             current.keys.forEach((entry, index) => {
+                const usage = options.usage?.(index);
                 items.push({
                     id: `key:${index}`,
                     label: `${index + 1}. ${entry.name}`,
-                    currentValue: keyStatus(current, index, now),
+                    currentValue: `${keyStatus(current, index, now)}${usage ? ` ${usage}` : ""}`,
                     description: "Enter to set active, rename, replace, clear restrictions, check usage, or remove.",
                     submenu: (_value, close) => createKeyManager(tui, {
                         theme,

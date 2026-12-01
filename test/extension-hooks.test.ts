@@ -276,62 +276,49 @@ test("usage footer formatting labels windows and reports errors", () => {
 	assert.equal(shortUsageWindowLabel("monthly", 2), "mo");
 	assert.equal(shortUsageWindowLabel(undefined, 3), "w4");
 	assert.equal(
-		formatFooterUsage(
-			[
-				{ name: "rolling", status: "active", used: 3, limit: 12 },
-				{ name: "weekly", status: "active" },
-			],
-			{ keyName: "work" },
-		),
-		"work: wk ?",
+		formatFooterUsage([
+			{ name: "rolling", status: "active", used: 3, limit: 12 },
+			{ name: "weekly", status: "active", used: 3, limit: 12 },
+		]),
+		"wk:25%",
 	);
-	assert.equal(
-		formatFooterUsage([{ name: "weekly", status: "rate-limited", usagePercent: 100 }], { keyName: "work" }),
-		"work: wk 100% · rate-limited",
-	);
-	assert.equal(
-		formatFooterUsage([{ name: "rolling", status: "rate-limited", usagePercent: 100 }], { keyName: "work" }),
-		"work: rate-limited",
-	);
-	assert.equal(
-		formatFooterUsage([{ name: "rolling", status: "active", usagePercent: 12 }], { keyName: "work" }),
-		"work",
-	);
+	assert.equal(formatFooterUsage([{ name: "weekly", status: "rate-limited", usagePercent: 100 }]), "wk:100%!");
+	assert.equal(formatFooterUsage([{ name: "rolling", status: "rate-limited", usagePercent: 100 }]), "5h:100%!");
+	assert.equal(formatFooterUsage([{ name: "rolling", status: "active", usagePercent: 12 }]), "5h:12%");
 	assert.equal(
 		formatFooterUsage(
 			[{ name: "monthly", status: "active", usagePercent: 70, resetAt: "2026-11-12T12:00:00Z" }],
-			{ keyName: "work", nowMs: Date.parse("2026-10-12T12:00:00Z") },
+			{ nowMs: Date.parse("2026-10-12T12:00:00Z") },
 		),
-		"work: mo 70% | ↻ Nov 12",
+		"mo:70% 31d",
 	);
 	assert.equal(
 		formatFooterUsage(
 			[{ name: "monthly", status: "active", usagePercent: 70, resetInSec: 86_400 }],
-			{ keyName: "work", nowMs: Date.parse("2026-11-11T12:00:00Z") },
+			{ nowMs: Date.parse("2026-11-11T12:00:00Z") },
 		),
-		"work: mo 70% | ↻ Nov 12",
+		"mo:70% 1d",
 	);
-	assert.equal(
-		formatFooterUsage([], { nowMs: 0, error: "Usage request failed." }),
-		"opencode-go: usage unavailable: Usage request failed.",
-	);
-	assert.equal(formatFooterUsage([], { nowMs: 0 }), "opencode-go: no usage windows");
+	assert.equal(formatFooterUsage([], { nowMs: 0, error: "Usage request failed." }), "usage unavailable");
+	assert.equal(formatFooterUsage([], { nowMs: 0 }), "no usage windows");
 });
 
 test("session start publishes footer usage and a model change clears it", async () => {
 	await withTempConfig(async () => {
+		const renewal = "2026-11-12T00:00:00Z";
 		const fetch: FetchApi = async () => usageResponse([
 			{ name: "rolling", status: "active", usagePercent: 12 },
 			{ name: "weekly", status: "active", usagePercent: 40 },
-			{ name: "monthly", status: "rate-limited", usagePercent: 100, resetAt: "2026-11-12T00:00:00Z" },
+			{ name: "monthly", status: "rate-limited", usagePercent: 100, resetAt: renewal },
 		]);
-		const { pi, ctx, state } = createHarness("authStorage", fetch, true);
+		const { pi, ctx, state, clock } = createHarness("authStorage", fetch, true);
 
 		await pi.emit("session_start", { reason: "start" }, ctx);
 		await new Promise((resolve) => setTimeout(resolve, 0));
+		const renewalDays = Math.max(1, Math.ceil((Date.parse(renewal) - clock.now()) / 86_400_000));
 		assert.deepEqual(state.statuses.at(-1), {
 			key: "opencode-go-usage",
-			text: "one: wk 40% · mo 100% · rate-limited | ↻ Nov 12",
+			text: `wk:40% mo:100%! ${renewalDays}d`,
 		});
 
 		(ctx as unknown as { model: { provider: string } }).model = { provider: "anthropic" };
@@ -365,7 +352,7 @@ test("the footer command toggles publishing and persists the setting", async () 
 
 		await pi.emit("session_start", { reason: "start" }, ctx);
 		await new Promise((resolve) => setTimeout(resolve, 0));
-		assert.deepEqual(state.statuses.at(-1), { key: "opencode-go-usage", text: "one: wk 40%" });
+		assert.deepEqual(state.statuses.at(-1), { key: "opencode-go-usage", text: "wk:40%" });
 
 		await pi.runCommand("opencode", "footer off", ctx);
 		assert.deepEqual(state.statuses.at(-1), { key: "opencode-go-usage", text: undefined });
@@ -373,8 +360,39 @@ test("the footer command toggles publishing and persists the setting", async () 
 
 		await pi.runCommand("opencode", "footer on", ctx);
 		await new Promise((resolve) => setTimeout(resolve, 0));
-		assert.deepEqual(state.statuses.at(-1), { key: "opencode-go-usage", text: "one: wk 40%" });
+		assert.deepEqual(state.statuses.at(-1), { key: "opencode-go-usage", text: "wk:40%" });
 		assert.equal(readConfig(configPath).footerUsageEnabled, true);
+	});
+});
+
+test("the menu reuses the usage cached by the footer refresh", async () => {
+	await withTempConfig(async () => {
+		const fetch: FetchApi = async () => usageResponse([{ name: "weekly", status: "active", usagePercent: 40 }]);
+		const { pi, ctx, state } = createHarness("authStorage", fetch, true);
+
+		await pi.emit("session_start", { reason: "start" }, ctx);
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		assert.deepEqual(state.statuses.at(-1), { key: "opencode-go-usage", text: "wk:40%" });
+
+		let lines: string[] = [];
+		const ui = ctx.ui as unknown as Record<string, unknown>;
+		ui.custom = async (factory: unknown) => {
+			const theme = { fg: (_color: string, text: string) => text, bold: (text: string) => text };
+			const create = factory as (
+				interactive: unknown,
+				theme: unknown,
+				keybindings: unknown,
+				done: (result: unknown) => void,
+			) => { render(width: number): string[] };
+			lines = create({ requestRender: () => {} }, theme, {}, () => {}).render(80);
+			return {};
+		};
+		Object.assign(ctx, { mode: "tui" });
+
+		await pi.runCommand("opencode", "", ctx);
+
+		assert.ok(lines.some((line) => line.includes("active wk:40%")));
+		assert.equal(lines.filter((line) => line.includes("ready wk:40%")).length, 2);
 	});
 });
 
@@ -1721,7 +1739,7 @@ test("an auth.json key feeds status, usage, and the footer without being importe
 		assert.deepEqual(tokens, ["sk-auth"]);
 		assert.deepEqual(state.runtimeKeys, []);
 		assert.deepEqual(readConfig(configPath).keys, []);
-		assert.deepEqual(state.statuses.at(-1), { key: "opencode-go-usage", text: "auth: wk 40%" });
+		assert.deepEqual(state.statuses.at(-1), { key: "opencode-go-usage", text: "wk:40%" });
 		assert.match(state.notifications.join("\n"), /Using auth key from auth\.json/);
 
 		await pi.runCommand("opencode", "status", ctx);
@@ -1753,7 +1771,7 @@ test("a login after session start is picked up by the next footer refresh", asyn
 		await new Promise((resolve) => setTimeout(resolve, 0));
 
 		assert.deepEqual(tokens, ["sk-auth"]);
-		assert.deepEqual(state.statuses.at(-1), { key: "opencode-go-usage", text: "auth: wk 40%" });
+		assert.deepEqual(state.statuses.at(-1), { key: "opencode-go-usage", text: "wk:40%" });
 	});
 });
 
@@ -1918,7 +1936,7 @@ test("an OPENCODE_API_KEY env key is recognized without being persisted", async 
 		assert.deepEqual(tokens, ["sk-env"]);
 		assert.deepEqual(state.runtimeKeys, []);
 		assert.deepEqual(readConfig(configPath).keys, []);
-		assert.deepEqual(state.statuses.at(-1), { key: "opencode-go-usage", text: "env: wk 40%" });
+		assert.deepEqual(state.statuses.at(-1), { key: "opencode-go-usage", text: "wk:40%" });
 		assert.match(state.notifications.join("\n"), /Using env key from OPENCODE_API_KEY/);
 		assert.doesNotMatch(state.notifications.join("\n"), /No keys configured/);
 	});

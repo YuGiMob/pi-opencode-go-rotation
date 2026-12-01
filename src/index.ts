@@ -26,6 +26,7 @@ const USAGE_STATUS_KEY = "opencode-go-usage";
 const USAGE_STATUS_REFRESH_MS = 60_000;
 const USAGE_STATUS_STALE_MS = 300_000;
 const USAGE_STATUS_DEBOUNCE_MS = 2_000;
+const MENU_USAGE_PREFETCH_MS = 2_500;
 const WATCHDOG_RETRY_MESSAGE_TYPE = "opencode-go-timeout-retry";
 const WATCHDOG_RETRY_PROMPT = "Continue.";
 
@@ -737,29 +738,37 @@ export function shortUsageWindowLabel(name: string | undefined, index: number): 
 	if (/month|mo/i.test(name)) return "mo";
 	return name;
 }
-
 export interface FooterUsageOptions {
-	keyName?: string;
 	nowMs?: number;
 	error?: string;
 }
 
-export function formatFooterUsage(windows: OpenCodeGoUsageWindow[], options: FooterUsageOptions = {}): string {
-	const name = options.keyName ?? "opencode-go";
-	if (options.error !== undefined) return `${name}: usage unavailable: ${options.error}`;
-	if (windows.length === 0) return `${name}: no usage windows`;
+export function formatUsageNumbers(
+	windows: OpenCodeGoUsageWindow[],
+	nowMs: number,
+	options: { includeShortWindow: boolean },
+): string {
+	const labelled = windows.map((window, index) => ({ window, label: shortUsageWindowLabel(window.name, index) }));
+	const withoutShort = labelled.filter((entry) => entry.label !== "5h");
+	const visible = options.includeShortWindow || withoutShort.length === 0 ? labelled : withoutShort;
 	const parts: string[] = [];
-	windows.forEach((window, index) => {
-		const label = shortUsageWindowLabel(window.name, index);
-		if (label === "5h") return;
-		const percent = usageWindowPercent(window);
-		parts.push(`${label} ${percent === undefined ? "?" : `${Math.round(percent)}%`}`);
-	});
-	if (windows.some((window) => window.status === "rate-limited")) parts.push("rate-limited");
-	const renewal = monthlyRenewalDate(windows, options.nowMs ?? Date.now());
-	const renewalText = renewal === undefined ? "" : `↻ ${formatRenewalDate(renewal)}`;
-	if (parts.length === 0) return renewalText ? `${name}: ${renewalText}` : name;
-	return `${name}: ${parts.join(" · ")}${renewalText ? ` | ${renewalText}` : ""}`;
+	for (const entry of visible) {
+		const percent = usageWindowPercent(entry.window);
+		const text = percent === undefined ? `${entry.label}:?` : `${entry.label}:${Math.round(percent)}%`;
+		parts.push(entry.window.status === "rate-limited" ? `${text}!` : text);
+	}
+	const renewal = monthlyRenewalDate(windows, nowMs);
+	if (renewal !== undefined) {
+		const days = Math.max(1, Math.ceil((renewal - nowMs) / 86_400_000));
+		parts.push(`${days}d`);
+	}
+	return parts.join(" ");
+}
+
+export function formatFooterUsage(windows: OpenCodeGoUsageWindow[], options: FooterUsageOptions = {}): string {
+	if (options.error !== undefined) return "usage unavailable";
+	if (windows.length === 0) return "no usage windows";
+	return formatUsageNumbers(windows, options.nowMs ?? Date.now(), { includeShortWindow: false });
 }
 
 function monthlyRenewalDate(windows: OpenCodeGoUsageWindow[], nowMs: number): number | undefined {
@@ -772,13 +781,6 @@ function monthlyRenewalDate(windows: OpenCodeGoUsageWindow[], nowMs: number): nu
 	}
 	if (monthly.resetInSec !== undefined && Number.isFinite(monthly.resetInSec)) return nowMs + monthly.resetInSec * 1000;
 	return undefined;
-}
-
-const MONTH_NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-
-function formatRenewalDate(ms: number): string {
-	const date = new Date(ms);
-	return `${MONTH_NAMES[date.getUTCMonth()]} ${date.getUTCDate()}`;
 }
 
 function usageWindowPercent(window: OpenCodeGoUsageWindow): number | undefined {
@@ -874,6 +876,14 @@ export function createOpencodeGoRotationExtension(options: ExtensionOptions = {}
 
 		const now = (): number => options.clock?.now() ?? Date.now();
 		const fetchApi: FetchApi = options.fetch ?? globalThis.fetch.bind(globalThis);
+		const usageSnapshots = new Map<string, { windows: OpenCodeGoUsageWindow[]; fetchedAt: number }>();
+
+		const requestUsage = async (target: UsageLookupTarget | undefined): Promise<UsageFetchResult> => {
+			const result = await fetchOpenCodeGoUsage(target, fetchApi, options.timers);
+			if (!result.ok || !target) return result;
+			usageSnapshots.set(target.bearerToken, { windows: result.usage.windows, fetchedAt: now() });
+			return result;
+		};
 
 		function formatConfigError(error: unknown): string {
 			if (error instanceof ConfigLoadError) return error.message;
@@ -913,6 +923,29 @@ export function createOpencodeGoRotationExtension(options: ExtensionOptions = {}
 
 		function getStatusUsageTarget(current: Config): UsageLookupTarget | undefined {
 			return getActiveUsageTarget(current) ?? getAmbientUsageTarget();
+		}
+
+		function usageTextForKeyIndex(keyIndex: number): string | undefined {
+			const entry = config.keys[keyIndex];
+			if (!entry) return undefined;
+			const snapshot = usageSnapshots.get(entry.key);
+			if (!snapshot) return undefined;
+			const currentTime = now();
+			if (currentTime - snapshot.fetchedAt > USAGE_STATUS_STALE_MS) return undefined;
+			return formatUsageNumbers(snapshot.windows, currentTime, { includeShortWindow: true });
+		}
+
+		async function prefetchMenuUsage(): Promise<void> {
+			let capTimer: unknown = undefined;
+			const cap = new Promise<void>((resolve) => {
+				capTimer = statusTimerApi.setTimeout(resolve, MENU_USAGE_PREFETCH_MS);
+			});
+			const requests = config.keys.map((_entry, index) => requestUsage(getUsageTargetForKeyIndex(config, index)));
+			try {
+				await Promise.race([Promise.allSettled(requests), cap]).catch(() => undefined);
+			} finally {
+				if (capTimer !== undefined) statusTimerApi.clearTimeout(capTimer);
+			}
 		}
 
 		function mutateSharedConfig<T>(mutator: (freshConfig: Config) => T): T | undefined {
@@ -1015,7 +1048,7 @@ export function createOpencodeGoRotationExtension(options: ExtensionOptions = {}
 			if (!force && !keyChanged && currentTime - usageStatusFetchedAt < USAGE_STATUS_REFRESH_MS) return;
 			if (usageStatusInFlight) return;
 			const request = (async (): Promise<void> => {
-				const usage = await fetchOpenCodeGoUsage(target, fetchApi, options.timers);
+				const usage = await requestUsage(target);
 				const receivedAt = now();
 				usageStatusKeyIndex = target.keyIndex;
 				usageStatusBearerToken = target.bearerToken;
@@ -1030,8 +1063,8 @@ export function createOpencodeGoRotationExtension(options: ExtensionOptions = {}
 					});
 				}
 				setUsageStatus(usage.ok
-					? formatFooterUsage(usage.usage.windows, { keyName: target.keyName, nowMs: receivedAt })
-					: formatFooterUsage([], { keyName: target.keyName, nowMs: receivedAt, error: usage.message }));
+					? formatFooterUsage(usage.usage.windows, { nowMs: receivedAt })
+					: formatFooterUsage([], { nowMs: receivedAt, error: usage.message }));
 			})();
 			usageStatusInFlight = request;
 			try {
@@ -1104,7 +1137,7 @@ export function createOpencodeGoRotationExtension(options: ExtensionOptions = {}
 				const candidate = captureSelectionSnapshot(config, currentTime, candidateIndex);
 				if (!candidate) continue;
 				if (config.verifyCandidates) {
-					const usage = await fetchOpenCodeGoUsage(candidate, fetchApi, options.timers);
+					const usage = await requestUsage(candidate);
 					if (usageDecisionEpoch !== operation.epoch) return { kind: "cancelled" };
 					if (usage.ok && hasExhaustedWindow(usage)) {
 						const blockedUntil = getExhaustedUntil(usage.usage, currentTime, getCooldownMs(config));
@@ -1471,7 +1504,7 @@ export function createOpencodeGoRotationExtension(options: ExtensionOptions = {}
 				if (requestRateLimitState === requestState) markResponseRateLimitHandled(decision);
 			};
 			if (event.status === 401) requestRateLimitState = undefined;
-			const usage = await fetchOpenCodeGoUsage(decision.target, fetchApi, options.timers);
+			const usage = await requestUsage(decision.target);
 			if (!refreshConfig()) return;
 			if (!isRotationOperationCurrent(operation, config, usageDecisionEpoch)) return;
 			const currentTime = now();
@@ -1568,11 +1601,12 @@ export function createOpencodeGoRotationExtension(options: ExtensionOptions = {}
 							ctx.ui.notify(formatStatus(config, now(), ambientKey?.name), "info");
 							break;
 						}
-						const result = await openOpencodeConfig(ctx);
+						await prefetchMenuUsage();
+						const result = await openOpencodeConfig(ctx, { usage: usageTextForKeyIndex });
 						if (!ensureConfig(ctx)) return;
 						if (result.usageKeyIndex !== undefined) {
 							const target = getUsageTargetForKeyIndex(config, result.usageKeyIndex);
-							const usage = await fetchOpenCodeGoUsage(target, fetchApi, options.timers);
+							const usage = await requestUsage(target);
 							ctx.ui.notify(formatUsageStatus(usage), usage.ok ? "info" : "warning");
 						}
 						applySynchronizedActiveKey(ctx);
@@ -1597,7 +1631,7 @@ export function createOpencodeGoRotationExtension(options: ExtensionOptions = {}
 					case "quota": {
 						applySynchronizedActiveKey(ctx);
 						ambientKey = config.keys.length === 0 ? await resolveAmbientKey(ctx, config) : undefined;
-						const usage = await fetchOpenCodeGoUsage(getStatusUsageTarget(config), fetchApi, options.timers);
+						const usage = await requestUsage(getStatusUsageTarget(config));
 						ctx.ui.notify(formatUsageStatus(usage), usage.ok ? "info" : "warning");
 						break;
 					}

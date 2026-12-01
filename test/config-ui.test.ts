@@ -238,3 +238,33 @@ test("openOpencodeConfig renders the key manager in TUI mode", async () => {
 		assert.equal(frameWidth, 80);
 	});
 });
+
+test("openOpencodeConfig renders supplied usage text on the key rows", async () => {
+	await withTempConfig(async () => {
+		let lines: string[] = [];
+		await openOpencodeConfig(
+			{
+				mode: "tui",
+				ui: {
+					notify: () => {},
+					custom: async (factory: unknown) => {
+						const theme = { fg: (_color: string, text: string) => text, bold: (text: string) => text };
+						const create = factory as (
+							interactive: unknown,
+							theme: unknown,
+							keybindings: unknown,
+							done: (result: unknown) => void,
+						) => { render(width: number): string[] };
+						const component = create({ requestRender: () => {} }, theme, {}, () => {});
+						lines = component.render(80);
+						return undefined;
+					},
+				},
+			} as unknown as Parameters<typeof openOpencodeConfig>[0],
+			{ usage: (index: number) => `wk:${40 + index}% mo:60% 31d` },
+		);
+		assert.ok(lines.some((line) => line.includes("active wk:40% mo:60% 31d")));
+		assert.ok(lines.some((line) => line.includes("ready wk:41% mo:60% 31d")));
+		assert.ok(lines.some((line) => line.includes("ready wk:42% mo:60% 31d")));
+	});
+});

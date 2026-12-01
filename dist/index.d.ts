@@ -93,10 +93,12 @@ export declare function parseOpenCodeGoUsage(value: unknown): OpenCodeGoUsageRes
 export declare function formatUsageStatus(result: UsageFetchResult): string;
 export declare function shortUsageWindowLabel(name: string | undefined, index: number): string;
 export interface FooterUsageOptions {
-    keyName?: string;
     nowMs?: number;
     error?: string;
 }
+export declare function formatUsageNumbers(windows: OpenCodeGoUsageWindow[], nowMs: number, options: {
+    includeShortWindow: boolean;
+}): string;
 export declare function formatFooterUsage(windows: OpenCodeGoUsageWindow[], options?: FooterUsageOptions): string;
 export declare function createOpencodeGoRotationExtension(options?: ExtensionOptions): (pi: ExtensionAPI) => void;
 declare const extension: (pi: ExtensionAPI) => void;
