@@ -112,10 +112,20 @@ function cooldownRemaining(config, cooldownStart, now) {
 function watchdogIdleMs(config) {
     return config.watchdogIdleMs > 0 ? config.watchdogIdleMs : DEFAULT_WATCHDOG_IDLE_MS;
 }
-function rule(tui, theme) {
+function frame(tui, theme, inner) {
     return {
-        render: (width) => [theme.fg("border", "─".repeat(Math.max(1, width)))],
-        invalidate: () => { },
+        render: (width) => {
+            const boxWidth = Math.max(8, width);
+            const innerWidth = boxWidth - 4;
+            const edge = theme.fg("border", "│");
+            const top = theme.fg("border", `╭${"─".repeat(boxWidth - 2)}╮`);
+            const bottom = theme.fg("border", `╰${"─".repeat(boxWidth - 2)}╯`);
+            const body = inner
+                .render(innerWidth)
+                .map((line) => `${edge} ${tui.truncateToWidth(line, innerWidth, "...", true)} ${edge}`);
+            return [top, ...body, bottom];
+        },
+        invalidate: () => inner.invalidate(),
     };
 }
 function settingsTheme(theme) {
@@ -342,7 +352,7 @@ export async function openOpencodeConfig(ctx) {
     }
     return await ctx.ui.custom((interactive, theme, _keybindings, done) => {
         const result = {};
-        const status = new tui.Text(`Config file: ${getConfigPath()}`, 1, 0);
+        const status = new tui.Text(`Config file: ${getConfigPath()}`, 0, 0);
         const container = new tui.Container();
         let focused = false;
         let list;
@@ -532,12 +542,12 @@ export async function openOpencodeConfig(ctx) {
             if (selectId)
                 list.selectItem(selectId);
             container.clear();
-            container.addChild(rule(tui, theme));
-            container.addChild(new tui.Text(theme.fg("accent", theme.bold("OpenCode Go keys")), 1, 0));
-            container.addChild(new tui.Text(theme.fg("dim", "Keys, rotation policy, cooldowns, quota blocks, and the stall watchdog. Esc closes."), 1, 0));
-            container.addChild(list);
-            container.addChild(status);
-            container.addChild(rule(tui, theme));
+            const panel = new tui.Container();
+            panel.addChild(new tui.Text(theme.fg("accent", theme.bold("OpenCode Go keys")), 0, 0));
+            panel.addChild(new tui.Text(theme.fg("dim", "Keys, rotation policy, cooldowns, quota blocks, and the stall watchdog. Esc closes."), 0, 0));
+            panel.addChild(list);
+            panel.addChild(status);
+            container.addChild(frame(tui, theme, panel));
             interactive.requestRender();
         };
         const onChange = (id, value) => {

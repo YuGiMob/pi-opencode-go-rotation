@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { visibleWidth } from "@earendil-works/pi-tui";
 import { writeConfig, type Config } from "../src/config-store.ts";
 import {
 	addKey,
@@ -192,6 +193,7 @@ test("openOpencodeConfig reports an unreadable config", async () => {
 test("openOpencodeConfig renders the key manager in TUI mode", async () => {
 	await withTempConfig(async () => {
 		let rendered = "";
+		let lines: string[] = [];
 		let notified = 0;
 		await openOpencodeConfig({
 			mode: "tui",
@@ -208,7 +210,8 @@ test("openOpencodeConfig renders the key manager in TUI mode", async () => {
 						done: (result: unknown) => void,
 					) => { render(width: number): string[] };
 					const component = create({ requestRender: () => {} }, theme, {}, () => {});
-					rendered = component.render(80).join("\n");
+					lines = component.render(80);
+					rendered = lines.join("\n");
 					return undefined;
 				},
 			},
@@ -223,5 +226,15 @@ test("openOpencodeConfig renders the key manager in TUI mode", async () => {
 		assert.match(rendered, /Verify candidates/);
 		assert.match(rendered, /Footer usage/);
 		assert.equal(notified, 0);
+		const first = lines[0] ?? "";
+		const last = lines.at(-1) ?? "";
+		assert.ok(first.startsWith("╭"));
+		assert.ok(first.endsWith("╮"));
+		assert.ok(last.startsWith("╰"));
+		assert.ok(last.endsWith("╯"));
+		assert.ok(lines.slice(1, -1).some((line) => line.startsWith("│ ") && line.endsWith(" │")));
+		const frameWidth = visibleWidth(first);
+		for (const line of lines) assert.equal(visibleWidth(line), frameWidth);
+		assert.equal(frameWidth, 80);
 	});
 });
